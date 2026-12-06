@@ -1,0 +1,206 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Project banao
+        run: |
+          set -e
+          mkdir -p proj
+          cat > proj/settings.gradle <<'JAJALI_EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "JajaliApp"
+          include ':app'
+          JAJALI_EOF
+          cat > proj/build.gradle <<'JAJALI_EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          JAJALI_EOF
+          cat > proj/gradle.properties <<'JAJALI_EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          JAJALI_EOF
+          mkdir -p proj/app
+          cat > proj/app/build.gradle <<'JAJALI_EOF'
+          plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
+          android {
+              namespace 'com.jajali.app'
+              compileSdk 34
+              defaultConfig { applicationId "com.jajali.app"; minSdk 24; targetSdk 34; versionCode 1; versionName "1.0" }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          dependencies {
+              implementation 'androidx.core:core-ktx:1.13.1'
+              implementation 'androidx.appcompat:appcompat:1.7.0'
+              implementation 'androidx.webkit:webkit:1.11.0'
+          }
+          JAJALI_EOF
+          mkdir -p proj/app/src/main/res/values
+          cat > proj/app/src/main/res/values/strings.xml <<'JAJALI_EOF'
+          <resources><string name="app_name">JAJALI Business</string></resources>
+          JAJALI_EOF
+          mkdir -p proj/app/src/main
+          cat > proj/app/src/main/AndroidManifest.xml <<'JAJALI_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.CALL_PHONE"/>
+              <uses-permission android:name="android.permission.READ_PHONE_STATE"/>
+              <uses-permission android:name="android.permission.READ_CONTACTS"/>
+              <uses-permission android:name="android.permission.READ_CALL_LOG"/>
+              <application android:label="@string/app_name" android:icon="@android:drawable/sym_action_call"
+                  android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" android:usesCleartextTraffic="false">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          JAJALI_EOF
+          mkdir -p proj/app/src/main/java/com/jajali/app
+          cat > proj/app/src/main/java/com/jajali/app/MainActivity.kt <<'JAJALI_EOF'
+          package com.jajali.app
+
+          import android.Manifest
+          import android.annotation.SuppressLint
+          import android.content.*
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.CallLog
+          import android.provider.ContactsContract
+          import android.telecom.TelecomManager
+          import android.telephony.TelephonyManager
+          import android.webkit.JavascriptInterface
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.app.ActivityCompat
+          import androidx.core.content.ContextCompat
+          import androidx.webkit.WebViewAssetLoader
+          import org.json.JSONArray
+          import org.json.JSONObject
+
+          class MainActivity : AppCompatActivity() {
+              private lateinit var web: WebView
+              private var lastNumber = ""
+              private var offhookAt = 0L
+              private var wasOffhook = false
+
+              @SuppressLint("SetJavaScriptEnabled")
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  ActivityCompat.requestPermissions(this, arrayOf(
+                      Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE,
+                      Manifest.permission.READ_CONTACTS, Manifest.permission.READ_CALL_LOG), 1)
+
+                  val loader = WebViewAssetLoader.Builder()
+                      .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this)).build()
+                  web = WebView(this)
+                  setContentView(web)
+                  web.settings.javaScriptEnabled = true
+                  web.settings.domStorageEnabled = true
+                  web.webViewClient = object : WebViewClient() {
+                      override fun shouldInterceptRequest(v: WebView, r: android.webkit.WebResourceRequest) =
+                          loader.shouldInterceptRequest(r.url)
+                      override fun shouldOverrideUrlLoading(v: WebView, r: android.webkit.WebResourceRequest): Boolean {
+                          if (r.url.scheme == "tel") return true   // dialer kabhi nahi khulega
+                          return false
+                      }
+                  }
+                  web.addJavascriptInterface(Bridge(), "Native")
+                  web.loadUrl("https://appassets.androidplatform.net/assets/index.html")
+                  registerReceiver(phoneState, IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED))
+              }
+
+              override fun onDestroy() { try { unregisterReceiver(phoneState) } catch (_: Exception) {}; super.onDestroy() }
+              @Deprecated("back") override fun onBackPressed() { if (web.canGoBack()) web.goBack() else super.onBackPressed() }
+
+              private fun has(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
+
+              private val phoneState = object : BroadcastReceiver() {
+                  override fun onReceive(c: Context, i: Intent) {
+                      when (i.getStringExtra(TelephonyManager.EXTRA_STATE)) {
+                          TelephonyManager.EXTRA_STATE_OFFHOOK -> { if (!wasOffhook) { wasOffhook = true; offhookAt = System.currentTimeMillis() } }
+                          TelephonyManager.EXTRA_STATE_IDLE -> if (wasOffhook) {
+                              wasOffhook = false
+                              val dur = ((System.currentTimeMillis() - offhookAt) / 1000).toInt()
+                              val num = JSONObject.quote(lastNumber)
+                              runOnUiThread { web.evaluateJavascript("window.onCallEnd&&window.onCallEnd($num,$dur)", null) }
+                          }
+                      }
+                  }
+              }
+
+              inner class Bridge {
+                  @JavascriptInterface fun dial(tel: String, sim: Int) {
+                      val n = tel.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+                      if (n.isEmpty()) return
+                      lastNumber = n
+                      runOnUiThread {
+                          if (!has(Manifest.permission.CALL_PHONE)) {
+                              ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.CALL_PHONE), 1); return@runOnUiThread
+                          }
+                          val i = Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(n)))
+                          try {
+                              if (has(Manifest.permission.READ_PHONE_STATE)) {
+                                  val tm = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+                                  val a = tm.callCapablePhoneAccounts
+                                  if (a.size > sim) i.putExtra(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, a[sim])
+                              }
+                          } catch (_: SecurityException) {}
+                          startActivity(i)
+                      }
+                  }
+                  @JavascriptInterface fun contacts(q: String): String {
+                      val out = JSONArray()
+                      if (!has(Manifest.permission.READ_CONTACTS)) return out.toString()
+                      contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                          arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
+                          "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ? OR ${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?",
+                          arrayOf("%$q%", "%$q%"), "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIMIT 15")?.use {
+                          while (it.moveToNext()) out.put(JSONObject().put("name", it.getString(0) ?: "").put("number", it.getString(1) ?: ""))
+                      }
+                      return out.toString()
+                  }
+                  @JavascriptInterface fun recents(): String {
+                      val out = JSONArray()
+                      if (!has(Manifest.permission.READ_CALL_LOG)) return out.toString()
+                      contentResolver.query(CallLog.Calls.CONTENT_URI,
+                          arrayOf(CallLog.Calls.CACHED_NAME, CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DURATION),
+                          null, null, "${CallLog.Calls.DATE} DESC LIMIT 10")?.use {
+                          while (it.moveToNext()) {
+                              val t = when (it.getInt(2)) { CallLog.Calls.OUTGOING_TYPE -> "outgoing"; CallLog.Calls.INCOMING_TYPE -> "incoming"; CallLog.Calls.MISSED_TYPE -> "missed"; else -> "other" }
+                              out.put(JSONObject().put("name", it.getString(0) ?: "").put("number", it.getString(1) ?: "").put("type", t).put("dur", it.getInt(3)))
+                          }
+                      }
+                      return out.toString()
+                  }
+              }
+          }
+          JAJALI_EOF
+          mkdir -p proj/app/src/main/assets
+          cp index.html proj/app/src/main/assets/index.html
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - run: gradle -p proj assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jajali-apk
+          path: proj/app/build/outputs/apk/debug/app-debug.apk
